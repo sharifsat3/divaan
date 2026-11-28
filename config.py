@@ -72,6 +72,10 @@ RAW_SOURCES = [
 ]
 MAX_SOURCE_BYTES = 25 * 1024 * 1024
 
+# Subscription cap: thousands of configs mostly don't work, so config.txt is
+# capped and every source class keeps a share (user preference: 500-600).
+MAX_CONFIGS = 600
+
 # Base64 subscription blobs inside raw files (strict alphabet, long enough
 # that false positives on ordinary words are essentially impossible).
 B64_BLOB_PATTERN = re.compile(r"[A-Za-z0-9+/\-_]{150,}")
@@ -127,6 +131,35 @@ def extract_uris_from_text(text):
     return uris
 
 
+def source_tier(url):
+    """Selection tier: 0 health-verified, 1 telegram, 2 curated, 3 dumps."""
+    if "verified" in url:
+        return 0
+    if "super-sub" in url:
+        return 2
+    return 3
+
+
+def round_robin(groups, cap):
+    """Interleave source groups one entry at a time until cap is reached.
+
+    Preserves in-group order; when a group is exhausted its slot rotates to
+    the others, so a cap never lets a single source class dominate.
+    """
+    out = []
+    iterators = [iter(group) for group in groups if group]
+    while iterators and len(out) < cap:
+        for it in list(iterators):
+            value = next(it, None)
+            if value is None:
+                iterators.remove(it)
+            else:
+                out.append(value)
+                if len(out) >= cap:
+                    return out
+    return out
+
+
 def remove_duplicates(input_list):
     """Dedupe while preserving order (dict keys are ordered)."""
     return list(dict.fromkeys(input_list))
@@ -163,9 +196,10 @@ def main():
     if failed_channels:
         print(f"[warn] {len(failed_channels)} channel(s) unreachable: {', '.join(failed_channels)}")
 
-    uris = []
+    # tier_groups: 0 health-verified, 1 telegram, 2 curated, 3 category dumps
+    tier_groups = [[] for _ in range(4)]
     for soup in soups:
-        uris.extend(extract_uris(soup))
+        tier_groups[1].extend(extract_uris(soup))
 
     raw_failures = 0
     for url in RAW_SOURCES:
@@ -173,11 +207,22 @@ def main():
         if text is None:
             raw_failures += 1
         else:
-            uris.extend(extract_uris_from_text(text))
+            tier_groups[source_tier(url)].extend(extract_uris_from_text(text))
     if raw_failures:
         print(f"[warn] {raw_failures}/{len(RAW_SOURCES)} raw source(s) failed")
 
-    uris = remove_duplicates(uris)
+    # Dedupe globally (earlier tier claims each URI), then interleave tiers
+    # under the subscription cap.
+    seen = set()
+    groups = []
+    for group in tier_groups:
+        fresh = []
+        for uri in group:
+            if uri not in seen:
+                seen.add(uri)
+                fresh.append(uri)
+        groups.append(fresh)
+    uris = round_robin(groups, MAX_CONFIGS)
 
     if not uris:
         print("[error] no configs collected; config.txt left untouched")
