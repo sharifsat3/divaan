@@ -60,10 +60,12 @@ REQUEST_TIMEOUT = 15  # seconds, per HTTP request
 ATTEMPTS_PER_CHANNEL = 2
 
 # Merged config files from public GitHub aggregators (audited 2026-11-28).
-# Quality-subsets only: the health-verified list and curated extracts, not
-# the multi-MB full dumps (see results/2026-11-28-channel-audit).
+# Quality-subsets only: health-verified/ranked lists and curated extracts,
+# not the multi-MB full dumps (see results/2026-11-28-channel-audit).
 RAW_SOURCES = [
     "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs.txt",
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt",
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/fast/configs.txt",
     "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/v2ray/super-sub.txt",
     "https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/main/category/vless.txt",
     "https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/main/category/vmess.txt",
@@ -75,6 +77,16 @@ MAX_SOURCE_BYTES = 25 * 1024 * 1024
 # Subscription cap: thousands of configs mostly don't work, so config.txt is
 # capped and every source class keeps a share (user preference: 500-600).
 MAX_CONFIGS = 600
+
+# Round-robin selection weights. Default weight per tier (0 verified/ranked
+# raws, 1 telegram, 2 curated, 3 category dumps), overridden per source for
+# sources that produced working configs in the 2026-11-28 handshake check
+# (results/2026-11-28-health-check).
+TIER_WEIGHTS = {0: 2, 1: 1, 2: 1, 3: 1}
+SOURCE_WEIGHTS = {
+    "https://t.me/s/outlineOpenKey": 6,
+    "https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/main/category/vless.txt": 6,
+}
 
 # Base64 subscription blobs inside raw files (strict alphabet, long enough
 # that false positives on ordinary words are essentially impossible).
@@ -132,8 +144,8 @@ def extract_uris_from_text(text):
 
 
 def source_tier(url):
-    """Selection tier: 0 health-verified, 1 telegram, 2 curated, 3 dumps."""
-    if "verified" in url:
+    """Selection tier: 0 health-verified/ranked, 1 telegram, 2 curated, 3 dumps."""
+    if "verified" in url or "top100" in url or "/fast/" in url:
         return 0
     if "super-sub" in url:
         return 2
@@ -141,22 +153,24 @@ def source_tier(url):
 
 
 def round_robin(groups, cap):
-    """Interleave source groups one entry at a time until cap is reached.
+    """Interleave weighted source groups under the cap.
 
-    Preserves in-group order; when a group is exhausted its slot rotates to
-    the others, so a cap never lets a single source class dominate.
+    `groups` is a list of (weight, uri_list) tuples; each cycle takes up to
+    `weight` entries from every group in turn, preserving in-group order.
+    Exhausted groups stop contributing.
     """
+    pos = [0] * len(groups)
     out = []
-    iterators = [iter(group) for group in groups if group]
-    while iterators and len(out) < cap:
-        for it in list(iterators):
-            value = next(it, None)
-            if value is None:
-                iterators.remove(it)
-            else:
-                out.append(value)
-                if len(out) >= cap:
-                    return out
+    while len(out) < cap:
+        progressed = False
+        for gi, (weight, group) in enumerate(groups):
+            for _ in range(weight):
+                if pos[gi] < len(group) and len(out) < cap:
+                    out.append(group[pos[gi]])
+                    pos[gi] += 1
+                    progressed = True
+        if not progressed:
+            break
     return out
 
 
@@ -184,44 +198,54 @@ def main():
         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)"
     })
 
-    soups = []
+    fetched_channels = {}
     failed_channels = []
     for url in webpage_addresses:
-        result = fetch_channel(session, url)
-        if result is None:
+        soup = fetch_channel(session, url)
+        if soup is None:
             failed_channels.append(url)
         else:
-            soups.append(result)
+            fetched_channels[url] = soup
 
     if failed_channels:
         print(f"[warn] {len(failed_channels)} channel(s) unreachable: {', '.join(failed_channels)}")
 
-    # tier_groups: 0 health-verified, 1 telegram, 2 curated, 3 category dumps
-    tier_groups = [[] for _ in range(4)]
-    for soup in soups:
-        tier_groups[1].extend(extract_uris(soup))
-
+    # Per-source groups in tier claim order (0 verified/ranked raws,
+    # 1 telegram, 2 curated, 3 category dumps). Global dedupe: the earlier
+    # group claims each URI.
+    source_groups = []  # (weight, uris)
     raw_failures = 0
-    for url in RAW_SOURCES:
-        text = fetch_raw_source(session, url)
-        if text is None:
-            raw_failures += 1
+    for tier in (0, 1, 2, 3):
+        if tier == 1:
+            items = [(u, fetched_channels[u]) for u in webpage_addresses
+                     if u in fetched_channels]
         else:
-            tier_groups[source_tier(url)].extend(extract_uris_from_text(text))
+            items = [(u, None) for u in RAW_SOURCES if source_tier(u) == tier]
+        for url, soup in items:
+            if soup is not None:
+                uris = extract_uris(soup)
+            else:
+                text = fetch_raw_source(session, url)
+                if text is None:
+                    raw_failures += 1
+                    continue
+                uris = extract_uris_from_text(text)
+            if uris:
+                weight = SOURCE_WEIGHTS.get(url, TIER_WEIGHTS.get(tier, 1))
+                source_groups.append((weight, uris))
     if raw_failures:
         print(f"[warn] {raw_failures}/{len(RAW_SOURCES)} raw source(s) failed")
 
-    # Dedupe globally (earlier tier claims each URI), then interleave tiers
-    # under the subscription cap.
     seen = set()
     groups = []
-    for group in tier_groups:
+    for weight, group_uris in source_groups:
         fresh = []
-        for uri in group:
+        for uri in group_uris:
             if uri not in seen:
                 seen.add(uri)
                 fresh.append(uri)
-        groups.append(fresh)
+        if fresh:
+            groups.append((weight, fresh))
     uris = round_robin(groups, MAX_CONFIGS)
 
     if not uris:
