@@ -1,10 +1,16 @@
-"""Aggregate V2RAY configs (vless/vmess/ss/trojan/hy2/tuic) from public Telegram channels.
+"""Aggregate V2RAY configs from public Telegram channels and GitHub aggregators.
 
 Runs on GitHub Actions every 12 hours and rewrites config.txt, which is used
-as the subscription URL. If no channel is reachable, config.txt is left
+as the subscription URL. If nothing at all is reachable, config.txt is left
 untouched so subscribers never get an empty list.
+
+Security model: fetched content is treated as inert text. Downloads are
+HTTPS-only, pinned to specific files, size-capped, and URIs are extracted by
+regex - nothing is ever executed and no URL found inside the configs is
+fetched. Base64 blobs are decoded only after strict-alphabet validation.
 """
 
+import base64
 import re
 import sys
 from datetime import datetime, timedelta
@@ -53,6 +59,23 @@ URI_PATTERN = re.compile(
 REQUEST_TIMEOUT = 15  # seconds, per HTTP request
 ATTEMPTS_PER_CHANNEL = 2
 
+# Merged config files from public GitHub aggregators (audited 2026-11-28).
+# Quality-subsets only: the health-verified list and curated extracts, not
+# the multi-MB full dumps (see results/2026-11-28-channel-audit).
+RAW_SOURCES = [
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs.txt",
+    "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/v2ray/super-sub.txt",
+    "https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/main/category/vless.txt",
+    "https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/main/category/vmess.txt",
+    "https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/main/category/trojan.txt",
+    "https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/main/category/ss.txt",
+]
+MAX_SOURCE_BYTES = 25 * 1024 * 1024
+
+# Base64 subscription blobs inside raw files (strict alphabet, long enough
+# that false positives on ordinary words are essentially impossible).
+B64_BLOB_PATTERN = re.compile(r"[A-Za-z0-9+/\-_]{150,}")
+
 
 def fetch_channel(session, url):
     """Return the parsed soup of a t.me/s/ page, or None on failure."""
@@ -66,6 +89,42 @@ def fetch_channel(session, url):
             message = str(exc)
         print(f"[warn] {url} attempt {attempt}/{ATTEMPTS_PER_CHANNEL} failed: {message}")
     return None
+
+
+def fetch_raw_source(session, url):
+    """Download a raw config file (streamed, size-capped). Return text or None."""
+    try:
+        with session.get(url, timeout=45, stream=True) as response:
+            if not response.ok:
+                print(f"[warn] {url} failed: HTTP {response.status_code}")
+                return None
+            chunks, total = [], 0
+            for chunk in response.iter_content(65536):
+                total += len(chunk)
+                if total > MAX_SOURCE_BYTES:
+                    print(f"[warn] {url} exceeds cap, truncated at {MAX_SOURCE_BYTES} bytes")
+                    break
+                chunks.append(chunk)
+            return b"".join(chunks).decode("utf-8", "ignore")
+    except requests.RequestException as exc:
+        print(f"[warn] {url} failed: {exc}")
+        return None
+
+
+def extract_uris_from_text(text):
+    """Extract config URIs from raw text, incl. base64 subscription blobs."""
+    uris = [match.split("#", 1)[0].strip() for match in URI_PATTERN.findall(text)]
+    for blob in set(B64_BLOB_PATTERN.findall(text)):
+        padded = blob + "=" * (-len(blob) % 4)
+        for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+            try:
+                decoded = decoder(padded, validate=True).decode("utf-8", "ignore")
+            except Exception:
+                continue
+            if "://" in decoded:
+                uris.extend(match.split("#", 1)[0] for match in URI_PATTERN.findall(decoded))
+                break
+    return uris
 
 
 def remove_duplicates(input_list):
@@ -82,9 +141,7 @@ def extract_uris(soup):
     """
     uris = []
     for element in soup.select("code, pre, .tgme_widget_message_text"):
-        for match in URI_PATTERN.findall(element.get_text()):
-            # Drop the fragment (original node name); a fresh label is appended below.
-            uris.append(match.split("#", 1)[0].strip())
+        uris.extend(extract_uris_from_text(element.get_text()))
     return remove_duplicates(uris)
 
 
@@ -109,6 +166,17 @@ def main():
     uris = []
     for soup in soups:
         uris.extend(extract_uris(soup))
+
+    raw_failures = 0
+    for url in RAW_SOURCES:
+        text = fetch_raw_source(session, url)
+        if text is None:
+            raw_failures += 1
+        else:
+            uris.extend(extract_uris_from_text(text))
+    if raw_failures:
+        print(f"[warn] {raw_failures}/{len(RAW_SOURCES)} raw source(s) failed")
+
     uris = remove_duplicates(uris)
 
     if not uris:
