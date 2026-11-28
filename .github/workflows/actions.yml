@@ -37,11 +37,12 @@ jobs:
       - name: execute py script
         run: |
           python config.py
+          python filter_checked.py
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add config.txt
+          git add config.txt config_checked.txt
           if git diff --staged --quiet; then
-            echo "No changes to config.txt"
+            echo "No changes to config lists"
           else
             git commit -m "UPDATE $(date '+%Y-%m-%d %H:%M:%S')"
             git push
