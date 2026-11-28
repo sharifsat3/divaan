@@ -12,73 +12,33 @@ from datetime import datetime, timedelta
 import requests
 from bs4 import BeautifulSoup
 
+# Provider channels, curated 2026-11-28 (audit: results/2026-11-28-channel-audit).
+# Kept: posting within 30 days AND yielding >=1 config on the front page.
+# Dropped: dead/private pages, channels stale 38-1014 days, and screenshot-only
+# posters (no text configs to scrape). Added: verified fresh high-yield sources.
 webpage_addresses = [
-    "https://t.me/s/filterkoshi",
-    "https://t.me/s/MsV2ray",
-    "https://t.me/s/msv2raynp",
     "https://t.me/s/Outline_Vpn",
     "https://t.me/s/outlineOpenKey",
-    "https://t.me/s/ARv2ray",
-    "https://t.me/s/v2rayng_org",
-    "https://t.me/s/freeownvpn",
-    "https://t.me/s/v2rayngvpn",
-    "https://t.me/s/V_2rayngVpn",
-    "https://t.me/s/VpnOrgSec",
-    "https://t.me/s/v2ray_outlineir",
     "https://t.me/s/PrivateVPNs",
-    "https://t.me/s/V2RAY_VMESS_free",
-    "https://t.me/s/ShadowsocksM",
     "https://t.me/s/proxy_mtm",
-    "https://t.me/s/ShadowSocks_s",
-    "https://t.me/s/VmessProtocol",
     "https://t.me/s/FOX_VPN66",
     "https://t.me/s/Awlix_ir",
-    "https://t.me/s/Configforvpn01",
-    "https://t.me/s/vpn_ocean",
-    "https://t.me/s/v2Line",
-    "https://t.me/s/vpn_Nv1",
-    "https://t.me/s/vmessiran",
-    "https://t.me/s/vmessorg",
-    "https://t.me/s/forwardv2ray",
-    "https://t.me/s/polproxy",
-    "https://t.me/s/IRN_VPN",
-    "https://t.me/s/VPNCUSTOMIZE",
-    "https://t.me/s/TVCminer",
-    "https://t.me/s/ServerNett",
-    "https://t.me/s/v2ray_swhil",
-    "https://t.me/s/MrV2Ray",
+    "https://t.me/s/flyv2ray",
+    "https://t.me/s/mehrosaboran",
     "https://t.me/s/Hope_Net",
-    "https://t.me/s/MehradLearn",
-    "https://t.me/s/lrnbymaa",
-    "https://t.me/s/kingofilter",
-    "https://t.me/s/Lockey_vpn",
     "https://t.me/s/oneclickvpnkeys",
-    "https://t.me/s/eliya_chiter0",
-    "https://t.me/s/Qv2rayDONATED",
     "https://t.me/s/Shh_Proxy",
     "https://t.me/s/v2raycollector",
-    "https://t.me/s/nufilter",
-    "https://t.me/s/DarkTeam_VPN",
-    "https://t.me/s/kiavak",
-    "https://t.me/s/proxxymeliii",
-    "https://t.me/s/flyv2ray",
-    "https://t.me/s/nofiltering2",
-    "https://t.me/s/mehrosaboran",
-    "https://t.me/s/Capital_NET",
-    "https://t.me/s/ShadowProxy66",
     "https://t.me/s/v2rayNG_Matsuri",
-    "https://t.me/s/DailyV2RY",
-    "https://t.me/s/IBV2RAY",
     "https://t.me/s/DirectVPN",
-    "https://t.me/s/lightning6",
-    "https://t.me/s/SafeNet_Server",
-    "https://t.me/s/EuServer",
-    "https://t.me/s/V2rayCollectorDonate",
-    "https://t.me/s/mftizi",
-    "https://t.me/s/v2logy",
-    "https://t.me/s/V2pedia",
-    "https://t.me/s/v2rayng_vpnrog",
-    "https://t.me/s/VlessConfig"
+    "https://t.me/s/v2rayngvpn",
+    "https://t.me/s/VlessConfig",
+    "https://t.me/s/nofiltering2",
+    # --- added by channel audit 2026-11-28 ---
+    "https://t.me/s/Farah_VPN",
+    "https://t.me/s/vpnfail_v2ray",
+    "https://t.me/s/v2ray_free_conf",
+    "https://t.me/s/vaddress"
 ]
 
 # A config URI runs from its scheme to the next whitespace/HTML boundary.
@@ -95,13 +55,12 @@ ATTEMPTS_PER_CHANNEL = 2
 
 
 def fetch_channel(session, url):
-    """Return the text of all <code> blocks on a t.me/s/ page, or None on failure."""
+    """Return the parsed soup of a t.me/s/ page, or None on failure."""
     for attempt in range(1, ATTEMPTS_PER_CHANNEL + 1):
         try:
             response = session.get(url, timeout=REQUEST_TIMEOUT)
             if response.ok:
-                soup = BeautifulSoup(response.text, "html.parser")
-                return [tag.get_text() for tag in soup.find_all("code")]
+                return BeautifulSoup(response.text, "html.parser")
             message = f"HTTP {response.status_code}"
         except requests.RequestException as exc:
             message = str(exc)
@@ -114,10 +73,16 @@ def remove_duplicates(input_list):
     return list(dict.fromkeys(input_list))
 
 
-def extract_uris(code_blocks):
+def extract_uris(soup):
+    """Extract config URIs from every code block and message-text div.
+
+    Elements are parsed individually and results unioned: whole-page text
+    concatenation merges/splits URIs across markup boundaries (measured ~50
+    lost configs on one channel) and drops plain-text configs entirely.
+    """
     uris = []
-    for block in code_blocks:
-        for match in URI_PATTERN.findall(block):
+    for element in soup.select("code, pre, .tgme_widget_message_text"):
+        for match in URI_PATTERN.findall(element.get_text()):
             # Drop the fragment (original node name); a fresh label is appended below.
             uris.append(match.split("#", 1)[0].strip())
     return remove_duplicates(uris)
@@ -129,19 +94,22 @@ def main():
         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)"
     })
 
-    code_blocks = []
+    soups = []
     failed_channels = []
     for url in webpage_addresses:
         result = fetch_channel(session, url)
         if result is None:
             failed_channels.append(url)
         else:
-            code_blocks.extend(result)
+            soups.append(result)
 
     if failed_channels:
         print(f"[warn] {len(failed_channels)} channel(s) unreachable: {', '.join(failed_channels)}")
 
-    uris = extract_uris(code_blocks)
+    uris = []
+    for soup in soups:
+        uris.extend(extract_uris(soup))
+    uris = remove_duplicates(uris)
 
     if not uris:
         print("[error] no configs collected; config.txt left untouched")
