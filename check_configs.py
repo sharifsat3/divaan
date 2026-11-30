@@ -36,8 +36,8 @@ PORT_BASE = 20000
 LATENCY_URL = "http://www.gstatic.com/generate_204"
 SPEED_URL = "https://speed.cloudflare.com/__down?bytes=2000000"
 SPEED_WINDOW_S = 3.0
-BOOT_WAIT_S = 0.7
-LATENCY_TIMEOUT_S = 6
+READY_TIMEOUT_S = 10.0  # how long to wait for the core's SOCKS port to open
+LATENCY_TIMEOUT_S = 8
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 UNSUPPORTED_SCHEMES = ("hy2", "hysteria2", "hysteria", "tuic", "ssr")
 
@@ -165,6 +165,25 @@ def tcp_ping(host, port):
         return False
 
 
+def wait_ready(proc, port_in):
+    """Wait until the spawned core accepts connections on its SOCKS port.
+
+    A fixed sleep is not enough: on loaded CI runners the core can take
+    seconds to bind, and probing too early turns every config into a false
+    'dead'. Returns False if the core died or never became ready.
+    """
+    end = time.time() + READY_TIMEOUT_S
+    while time.time() < end:
+        if proc.poll() is not None:
+            return False
+        try:
+            with socket.create_connection(("127.0.0.1", port_in), timeout=0.3):
+                return True
+        except OSError:
+            time.sleep(0.25)
+    return False
+
+
 def handshake_test(idx, line, xray):
     """Return (line, status, speed_mbps) for one config line."""
     uri = line.rsplit("#", 1)[0] if "#" in line else line
@@ -199,19 +218,11 @@ def handshake_test(idx, line, xray):
     except OSError:
         return line, "xray-missing", 0.0
     try:
-        time.sleep(BOOT_WAIT_S)
-        if proc.poll() is not None:
-            return line, "boot-failed", 0.0
-        latency = None
-        for _ in range(2):
-            try:
-                t0 = time.perf_counter()
-                requests.get(LATENCY_URL, proxies=proxies, timeout=LATENCY_TIMEOUT_S)
-                latency = True
-                break
-            except Exception:
-                time.sleep(0.4)
-        if latency is None:
+        if not wait_ready(proc, port_in):
+            return line, ("boot-failed" if proc.poll() is not None else "dead"), 0.0
+        try:
+            requests.get(LATENCY_URL, proxies=proxies, timeout=LATENCY_TIMEOUT_S)
+        except Exception:
             return line, "dead", 0.0
         bytes_read, t0 = 0, time.perf_counter()
         try:
@@ -235,6 +246,65 @@ def handshake_test(idx, line, xray):
         cfg_path.unlink(missing_ok=True)
 
 
+def host_port(uri):
+    """Extract (host, port) from a config URI (vmess aware), or None."""
+    scheme, _, body = uri.partition("://")
+    body = body.split("#", 1)[0]
+    if scheme == "vmess":
+        try:
+            data = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+            return str(data.get("add") or "").strip("[]"), int(data.get("port") or 0)
+        except Exception:
+            return None
+    m = HOSTPORT_RE.search(body.split("?", 1)[0].rstrip("/"))
+    if m:
+        return m.group(1).strip("[]"), int(m.group(2))
+    if scheme == "ss":  # legacy: whole body is base64
+        try:
+            decoded = base64.urlsafe_b64decode(
+                body + "=" * (-len(body) % 4)).decode("utf-8", "ignore")
+            m = HOSTPORT_RE.search(decoded)
+            if m:
+                return m.group(1).strip("[]"), int(m.group(2))
+        except Exception:
+            pass
+    return None
+
+
+def tcp_pass(lines):
+    targets = []
+    for line in lines:
+        uri = line.rsplit("#", 1)[0] if "#" in line else line
+        targets.append((line, host_port(uri)))
+    with ThreadPoolExecutor(max_workers=max(WORKERS, 64)) as pool:
+        alive = list(pool.map(lambda t: tcp_ping(*t[1]) if t[1] else False, targets))
+    kept = [line for (line, _), a in zip(targets, alive) if a]
+    print(f"[ok] tcp filter: kept {len(kept)}/{len(lines)}")
+    return kept
+
+
+def handshake_pass(lines, xray):
+    kept_rows, done = [], 0
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        futures = [pool.submit(handshake_test, i, line, xray)
+                   for i, line in enumerate(lines)]
+        for fut in as_completed(futures):
+            kept_rows.append(fut.result())
+            done += 1
+            if done % 100 == 0 or done == len(lines):
+                print(f"  {done}/{len(lines)} checked "
+                      f"({done / (time.perf_counter() - t0):.1f}/s)")
+    ok_rows = [r for r in kept_rows if r[1] == "ok"]
+    ok_rows.sort(key=lambda r: -r[2])
+    statuses = {}
+    for _, status, _ in kept_rows:
+        statuses[status] = statuses.get(status, 0) + 1
+    print(f"[ok] handshake: kept {len(ok_rows)}/{len(lines)} "
+          f"({', '.join(f'{k}:{v}' for k, v in sorted(statuses.items()))})")
+    return [r[0] for r in ok_rows]
+
+
 def main():
     if not INPUT.exists():
         sys.exit("config.txt not found - run config.py first")
@@ -243,41 +313,17 @@ def main():
     xray = os.environ.get("XRAY_BIN", "")
     if xray and not Path(xray).exists() and not shutil.which(xray):
         xray = ""
-    mode = "handshake" if xray else "tcp-fallback"
-    print(f"[info] mode: {mode} ({xray or 'no XRAY_BIN'})")
+    print(f"[info] mode: {'handshake' if xray else 'tcp-fallback'} ({xray or 'no XRAY_BIN'})")
 
-    if mode == "tcp-fallback":
-        targets = []
-        for line in lines:
-            uri = line.rsplit("#", 1)[0] if "#" in line else line
-            m = HOSTPORT_RE.search(uri.partition("://")[2].partition("#")[0].split("?", 1)[0])
-            targets.append((line, (m.group(1).strip("[]"), int(m.group(2))) if m else None))
-        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            alive = list(pool.map(lambda t: tcp_ping(*t[1]) if t[1] else False, targets))
-        kept = [line for (line, _), a in zip(targets, alive) if a]
-        print(f"[ok] tcp fallback: kept {len(kept)}/{len(lines)}")
-    else:
-        kept_rows, done = [], 0
-        t0 = time.perf_counter()
-        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            futures = [pool.submit(handshake_test, i, line, xray)
-                       for i, line in enumerate(lines)]
-            for fut in as_completed(futures):
-                kept_rows.append(fut.result())
-                done += 1
-                if done % 100 == 0 or done == len(lines):
-                    print(f"  {done}/{len(lines)} checked "
-                          f"({done / (time.perf_counter() - t0):.1f}/s)")
-        ok_rows = [r for r in kept_rows if r[1] == "ok"]
-        ok_rows.sort(key=lambda r: -r[2])
-        kept = [r[0] for r in ok_rows]
-        statuses = {}
-        for _, status, _ in kept_rows:
-            statuses[status] = statuses.get(status, 0) + 1
-        print(f"[ok] handshake: kept {len(kept)}/{len(lines)} "
-              f"({', '.join(f'{k}:{v}' for k, v in sorted(statuses.items()))})")
+    kept = handshake_pass(lines, xray) if xray else tcp_pass(lines)
+    if not kept:
+        print("[warn] handshake kept 0; falling back to TCP-alive list")
+        kept = tcp_pass(lines)
+    if not kept:
+        print("[error] no config survived any check; config_checked.txt left untouched")
+        sys.exit(1)
 
-    OUTPUT.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+    OUTPUT.write_text("\n".join(kept) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -252,10 +252,10 @@ def main():
         print("[error] no configs collected; config.txt left untouched")
         sys.exit(1)
 
-    # Header clock: local date + 4h offset (approx. Tehran time), same format as before.
-    current_date_time = datetime.now()
-    updated_hour = (current_date_time + timedelta(hours=4)).strftime("%H")
-    final_string = f"{current_date_time.strftime('%b')}-{current_date_time.strftime('%d')}-{updated_hour}"
+    # Header clock: UTC + 4h (approx. Tehran time), one consistent timestamp
+    # so the date and hour can never disagree across the midnight boundary.
+    local_now = datetime.now() + timedelta(hours=4)
+    final_string = f"{local_now.strftime('%b')}-{local_now.strftime('%d')}-{local_now.strftime('%H')}"
 
     with open("config.txt", "w", encoding="utf-8") as file:
         for i, uri in enumerate(uris):

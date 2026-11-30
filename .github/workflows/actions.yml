@@ -47,6 +47,8 @@ jobs:
             mkdir -p xray
             unzip -o xray.zip -d xray xray
           fi
+          chmod +x xray/xray
+          xray/xray version
 
       - name: execute py script
         run: |
