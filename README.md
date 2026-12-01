@@ -13,9 +13,11 @@ Based on [Pasimand/v2ray-config-agg](https://github.com/Pasimand/v2ray-config-ag
    https://raw.githubusercontent.com/sharifsat3/divaan/main/config.txt
    ```
 
-   or **divaan checked** - the fastest 100 configs that passed a full Xray
-   handshake + throughput test, re-verified every 4 hours and numbered by
-   measured speed (fastest = -1, speed shown in each label):
+   or **divaan checked** - up to 100 configs, rebuilt every 4 hours and
+   ranked by transport security (reality first, then TLS, then
+   protocol-encrypted) and measured responsiveness. Configs without
+   transport encryption (`security=none`) are excluded. The rank and
+   security class are shown in each label:
 
    ```
    https://raw.githubusercontent.com/sharifsat3/divaan/main/config_checked.txt
@@ -26,7 +28,9 @@ Based on [Pasimand/v2ray-config-agg](https://github.com/Pasimand/v2ray-config-ag
 ## Notices
 
 - config.txt is rebuilt every 12 hours (02:00 and 14:00 UTC), capped at 600
-- config_checked.txt is rebuilt every 4 hours: max 100 configs, each
-  verified (dial + handshake + data transfer) at build time, sorted
-  fastest-first
+- config_checked.txt is rebuilt every 4 hours: max 100 configs, security-
+  filtered and ranked; handshake/throughput verified when possible
 - Not all servers may respond, some might be outdated
+- No free config is audited: the exit operator can always see your
+  destinations (metadata). Prefer reality/TLS entries and avoid sensitive
+  accounts over any free proxy

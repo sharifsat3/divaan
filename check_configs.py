@@ -283,19 +283,58 @@ def relabel(line, rank, metric=None):
     return f"{uri}#\u2705 {stamp}:00-{rank}{metric_tag}"
 
 
+def security_rank(uri):
+    """Transport security class: 0=reality, 1=TLS, 2=protocol crypto, 3=plaintext."""
+    scheme = uri.split("://", 1)[0].lower()
+    if scheme == "vmess":
+        try:
+            body = uri.split("://", 1)[1].split("#", 1)[0]
+            data = json.loads(base64.urlsafe_b64decode(
+                body + "=" * (-len(body) % 4)))
+            return 1 if str(data.get("tls") or "").lower() == "tls" else 2
+        except Exception:
+            return 2
+    if scheme in ("trojan", "hy2", "hysteria2", "hysteria", "tuic"):
+        return 1  # TLS by protocol design
+    if scheme in ("ss", "ssr"):
+        return 2  # protocol-level AEAD, no TLS
+    query = uri.partition("?")[2].split("#", 1)[0]
+    sec = (urllib.parse.parse_qs(query, keep_blank_values=True)
+           .get("security", [""])[0] or "").lower()
+    if sec == "reality":
+        return 0
+    if sec == "tls":
+        return 1
+    return 3  # vless without TLS: everything on the wire readable
+
+
+SECURITY_TAG = {0: "reality", 1: "tls", 2: "proto", 3: "plain"}
+
+
+def security_tag(line):
+    uri = line.rsplit("#", 1)[0] if "#" in line else line
+    return SECURITY_TAG[security_rank(uri)]
+
+
 def tcp_pass(lines):
     targets = []
+    dropped_plain = 0
     for line in lines:
         uri = line.rsplit("#", 1)[0] if "#" in line else line
+        if security_rank(uri) == 3:  # never serve plaintext-transport configs
+            dropped_plain += 1
+            continue
         targets.append((line, host_port(uri)))
     with ThreadPoolExecutor(max_workers=max(WORKERS, 64)) as pool:
         latencies = list(pool.map(
             lambda t: tcp_ping_latency(*t[1]) if t[1] else None, targets))
     alive = [(line, ms) for (line, _), ms in zip(targets, latencies) if ms is not None]
-    alive.sort(key=lambda x: x[1])
+    alive.sort(key=lambda x: (security_rank(x[0]), x[1]))
     kept = alive[:MAX_CHECKED]
-    kept = [relabel(line, i + 1, f"{ms}ms") for i, (line, ms) in enumerate(kept)]
-    print(f"[ok] tcp filter: kept {len(kept)}/{len(lines)} (connect-latency sorted)")
+    kept = [relabel(line, i + 1, f"{ms}ms, {security_tag(line)}")
+            for i, (line, ms) in enumerate(kept)]
+    print(f"[ok] tcp filter: kept {len(kept)}/{len(lines)} "
+          f"(security-ranked, latency-sorted; dropped {dropped_plain} plaintext-transport)")
     return kept
 
 
@@ -312,14 +351,16 @@ def handshake_pass(lines, xray):
                 print(f"  {done}/{len(lines)} checked "
                       f"({done / (time.perf_counter() - t0):.1f}/s)")
     ok_rows = [r for r in kept_rows if r[1] == "ok"]
-    ok_rows.sort(key=lambda r: -r[2])
+    ok_rows = [r for r in ok_rows if security_rank(r[0]) != 3]
+    ok_rows.sort(key=lambda r: (security_rank(r[0]), -r[2]))
     ok_rows = ok_rows[:MAX_CHECKED]  # lean sub list: the fastest 100
     statuses = {}
     for _, status, _ in kept_rows:
         statuses[status] = statuses.get(status, 0) + 1
     print(f"[ok] handshake: kept {len(ok_rows)}/{len(lines)} "
           f"({', '.join(f'{k}:{v}' for k, v in sorted(statuses.items()))})")
-    return [relabel(r[0], i + 1, f"{r[2]:.1f}Mbps") for i, r in enumerate(ok_rows)]
+    return [relabel(r[0], i + 1, f"{r[2]:.1f}Mbps, {security_tag(r[0])}")
+            for i, r in enumerate(ok_rows)]
 
 
 def main():

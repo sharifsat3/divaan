@@ -40,6 +40,7 @@ webpage_addresses = [
     "https://t.me/s/v2rayngvpn",
     "https://t.me/s/VlessConfig",
     "https://t.me/s/nofiltering2",
+    "https://t.me/s/V2ray313",
     # --- added by channel audit 2026-11-28 ---
     "https://t.me/s/Farah_VPN",
     "https://t.me/s/vpnfail_v2ray",
