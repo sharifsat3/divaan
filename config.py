@@ -72,6 +72,9 @@ RAW_SOURCES = [
     "https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/main/category/vmess.txt",
     "https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/main/category/trojan.txt",
     "https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/main/category/ss.txt",
+    "https://raw.githubusercontent.com/miladtahanian/V2RayCFGDumper/main/sub.txt",
+    "https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/main/Tested.txt",
+    "https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/main/all_servers.txt",
 ]
 MAX_SOURCE_BYTES = 25 * 1024 * 1024
 
@@ -146,9 +149,9 @@ def extract_uris_from_text(text):
 
 def source_tier(url):
     """Selection tier: 0 health-verified/ranked, 1 telegram, 2 curated, 3 dumps."""
-    if "verified" in url or "top100" in url or "/fast/" in url:
+    if "verified" in url or "top100" in url or "/fast/" in url or "Tested" in url:
         return 0
-    if "super-sub" in url:
+    if "super-sub" in url or "CFGDumper" in url:
         return 2
     return 3
 
