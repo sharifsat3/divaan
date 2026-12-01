@@ -66,5 +66,6 @@ jobs:
             echo "No changes to config lists"
           else
             git commit -m "UPDATE $(date '+%Y-%m-%d %H:%M:%S')"
+            git pull --rebase origin main
             git push
           fi

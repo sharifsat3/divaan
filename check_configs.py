@@ -25,6 +25,7 @@ import sys
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import requests
@@ -158,12 +159,14 @@ def parse_outbound(uri):
 
 # ------------------------------------------------------------------- tests
 
-def tcp_ping(host, port):
+def tcp_ping_latency(host, port):
+    """TCP connect time in ms, or None if unreachable."""
     try:
+        t0 = time.perf_counter()
         with socket.create_connection((host, port), timeout=3.5):
-            return True
+            return round((time.perf_counter() - t0) * 1000)
     except OSError:
-        return False
+        return None
 
 
 def wait_ready(proc, port_in):
@@ -272,15 +275,27 @@ def host_port(uri):
     return None
 
 
+def relabel(line, rank, metric=None):
+    """Rewrite a config line's label: rank in sorted order + measured metric."""
+    uri = line.rsplit("#", 1)[0]
+    stamp = (datetime.now() + timedelta(hours=4)).strftime("%b-%d-%H")
+    metric_tag = f" ({metric})" if metric else ""
+    return f"{uri}#\u2705 {stamp}:00-{rank}{metric_tag}"
+
+
 def tcp_pass(lines):
     targets = []
     for line in lines:
         uri = line.rsplit("#", 1)[0] if "#" in line else line
         targets.append((line, host_port(uri)))
     with ThreadPoolExecutor(max_workers=max(WORKERS, 64)) as pool:
-        alive = list(pool.map(lambda t: tcp_ping(*t[1]) if t[1] else False, targets))
-    kept = [line for (line, _), a in zip(targets, alive) if a][:MAX_CHECKED]
-    print(f"[ok] tcp filter: kept {len(kept)}/{len(lines)}")
+        latencies = list(pool.map(
+            lambda t: tcp_ping_latency(*t[1]) if t[1] else None, targets))
+    alive = [(line, ms) for (line, _), ms in zip(targets, latencies) if ms is not None]
+    alive.sort(key=lambda x: x[1])
+    kept = alive[:MAX_CHECKED]
+    kept = [relabel(line, i + 1, f"{ms}ms") for i, (line, ms) in enumerate(kept)]
+    print(f"[ok] tcp filter: kept {len(kept)}/{len(lines)} (connect-latency sorted)")
     return kept
 
 
@@ -304,7 +319,7 @@ def handshake_pass(lines, xray):
         statuses[status] = statuses.get(status, 0) + 1
     print(f"[ok] handshake: kept {len(ok_rows)}/{len(lines)} "
           f"({', '.join(f'{k}:{v}' for k, v in sorted(statuses.items()))})")
-    return [r[0] for r in ok_rows]
+    return [relabel(r[0], i + 1, f"{r[2]:.1f}Mbps") for i, r in enumerate(ok_rows)]
 
 
 def main():
