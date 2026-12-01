@@ -15,6 +15,11 @@ on:
 permissions:
   contents: write
 
+# Serialize with the 4h checked-list workflow so their pushes never race.
+concurrency:
+  group: config-updater
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest

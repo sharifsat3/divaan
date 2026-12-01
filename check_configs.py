@@ -31,6 +31,7 @@ import requests
 
 INPUT = Path("config.txt")
 OUTPUT = Path("config_checked.txt")
+MAX_CHECKED = 100  # user preference: checked sub list stays lean (fastest 100)
 WORKERS = int(sys.argv[1]) if len(sys.argv) > 1 else 20
 PORT_BASE = 20000
 LATENCY_URL = "http://www.gstatic.com/generate_204"
@@ -278,7 +279,7 @@ def tcp_pass(lines):
         targets.append((line, host_port(uri)))
     with ThreadPoolExecutor(max_workers=max(WORKERS, 64)) as pool:
         alive = list(pool.map(lambda t: tcp_ping(*t[1]) if t[1] else False, targets))
-    kept = [line for (line, _), a in zip(targets, alive) if a]
+    kept = [line for (line, _), a in zip(targets, alive) if a][:MAX_CHECKED]
     print(f"[ok] tcp filter: kept {len(kept)}/{len(lines)}")
     return kept
 
@@ -297,6 +298,7 @@ def handshake_pass(lines, xray):
                       f"({done / (time.perf_counter() - t0):.1f}/s)")
     ok_rows = [r for r in kept_rows if r[1] == "ok"]
     ok_rows.sort(key=lambda r: -r[2])
+    ok_rows = ok_rows[:MAX_CHECKED]  # lean sub list: the fastest 100
     statuses = {}
     for _, status, _ in kept_rows:
         statuses[status] = statuses.get(status, 0) + 1

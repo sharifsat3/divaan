@@ -1,0 +1,62 @@
+name: check configs (4h)
+
+on:
+  schedule:
+    - cron: "0 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Serialize with the main 12h workflow so their pushes never race.
+concurrency:
+  group: config-updater
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+
+      - name: checkout repo content
+        uses: actions/checkout@v4
+
+      - name: setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: install python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: restore xray core
+        uses: actions/cache@v4
+        with:
+          path: xray
+          key: xray-core-v26.3.27
+
+      - name: fetch xray core
+        run: |
+          if [ ! -f xray/xray ]; then
+            curl -sSL -o xray.zip "https://github.com/XTLS/Xray-core/releases/download/v26.3.27/Xray-linux-64.zip"
+            mkdir -p xray
+            unzip -o xray.zip -d xray xray
+          fi
+          chmod +x xray/xray
+          xray/xray version
+
+      - name: check configs
+        run: |
+          XRAY_BIN="$GITHUB_WORKSPACE/xray/xray" python check_configs.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add config_checked.txt
+          if git diff --staged --quiet; then
+            echo "No changes to config_checked.txt"
+          else
+            git commit -m "CHECKED $(date '+%Y-%m-%d %H:%M:%S')"
+            git push
+          fi
