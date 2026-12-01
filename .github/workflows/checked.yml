@@ -51,13 +51,19 @@ jobs:
       - name: check configs
         run: |
           XRAY_BIN="$GITHUB_WORKSPACE/xray/xray" python check_configs.py
+          cp config_checked.txt /tmp/checked.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # This workflow is the ONLY writer of config_checked.txt. Rebase on
+          # the latest main before committing so a fresh config.txt from the
+          # 12h workflow is picked up and pushes fast-forward.
+          git fetch origin main
+          git reset --hard origin/main
+          cp /tmp/checked.txt config_checked.txt
           git add config_checked.txt
           if git diff --staged --quiet; then
             echo "No changes to config_checked.txt"
           else
             git commit -m "CHECKED $(date '+%Y-%m-%d %H:%M:%S')"
-            git pull --rebase origin main
-            git push
+            git push || (git pull --rebase origin main && git push)
           fi
