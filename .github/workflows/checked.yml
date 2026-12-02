@@ -3,6 +3,11 @@ name: check configs (4h)
 on:
   schedule:
     - cron: "0 */4 * * *"
+  # Safety net: refresh the checked list after every successful 12h rebuild,
+  # so a silent scheduler outage can never leave it stale for long.
+  workflow_run:
+    workflows: ["run config.py"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -15,6 +20,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
